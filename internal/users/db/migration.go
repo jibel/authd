@@ -238,6 +238,177 @@ var schemaMigrations = []schemaMigration{
 			return nil
 		},
 	},
+	{
+		description: "Migrate to STRICT tables and fix UGID column type",
+		migrate: func(m *Manager) error {
+			// Start a transaction to ensure atomicity
+			tx, err := m.db.Begin()
+			if err != nil {
+				return fmt.Errorf("failed to start transaction: %w", err)
+			}
+
+			// Ensure the transaction is committed or rolled back
+			defer func() {
+				err = commitOrRollBackTransaction(err, tx)
+			}()
+
+			// SQLite doesn't support ALTER TABLE to add STRICT mode or change column types,
+			// so we need to recreate the tables. We'll:
+			// 1. Create new STRICT tables with correct types
+			// 2. Copy data from old tables
+			// 3. Drop old tables
+			// 4. Rename new tables
+
+			// Create new users table with STRICT mode
+			_, err = tx.Exec(`
+				CREATE TABLE users_new (
+					name      TEXT NOT NULL,
+					uid       INTEGER PRIMARY KEY,
+					gid       INTEGER NOT NULL,
+					gecos     TEXT DEFAULT '',
+					dir       TEXT DEFAULT '',
+					shell     TEXT DEFAULT '/bin/bash',
+					broker_id TEXT DEFAULT '',
+					locked    INTEGER DEFAULT 0
+				) STRICT`)
+			if err != nil {
+				return fmt.Errorf("failed to create new users table: %w", err)
+			}
+
+			// Copy data from old users table, converting locked boolean to integer
+			_, err = tx.Exec(`
+				INSERT INTO users_new (name, uid, gid, gecos, dir, shell, broker_id, locked)
+				SELECT name, uid, gid, 
+					COALESCE(gecos, ''), 
+					COALESCE(dir, ''), 
+					COALESCE(shell, '/bin/bash'), 
+					COALESCE(broker_id, ''), 
+					CASE WHEN locked THEN 1 ELSE 0 END
+				FROM users`)
+			if err != nil {
+				return fmt.Errorf("failed to copy users data: %w", err)
+			}
+
+			// Create new groups table with STRICT mode and TEXT ugid
+			_, err = tx.Exec(`
+				CREATE TABLE groups_new (
+					name TEXT NOT NULL,
+					gid  INTEGER PRIMARY KEY,
+					ugid TEXT NOT NULL
+				) STRICT`)
+			if err != nil {
+				return fmt.Errorf("failed to create new groups table: %w", err)
+			}
+
+			// Copy data from old groups table, converting ugid to text
+			_, err = tx.Exec(`
+				INSERT INTO groups_new (name, gid, ugid)
+				SELECT name, gid, CAST(ugid AS TEXT) FROM groups`)
+			if err != nil {
+				return fmt.Errorf("failed to copy groups data: %w", err)
+			}
+
+			// Create new users_to_groups table with STRICT mode
+			_, err = tx.Exec(`
+				CREATE TABLE users_to_groups_new (
+					uid INTEGER NOT NULL,
+					gid INTEGER NOT NULL,
+					PRIMARY KEY (uid, gid),
+					FOREIGN KEY (uid) REFERENCES users_new (uid) ON DELETE CASCADE,
+					FOREIGN KEY (gid) REFERENCES groups_new (gid) ON DELETE CASCADE
+				) STRICT`)
+			if err != nil {
+				return fmt.Errorf("failed to create new users_to_groups table: %w", err)
+			}
+
+			// Copy data from old users_to_groups table
+			_, err = tx.Exec(`
+				INSERT INTO users_to_groups_new (uid, gid)
+				SELECT uid, gid FROM users_to_groups`)
+			if err != nil {
+				return fmt.Errorf("failed to copy users_to_groups data: %w", err)
+			}
+
+			// Create new users_to_local_groups table with STRICT mode
+			_, err = tx.Exec(`
+				CREATE TABLE users_to_local_groups_new (
+					uid        INTEGER NOT NULL,
+					group_name TEXT NOT NULL,
+					PRIMARY KEY (uid, group_name),
+					FOREIGN KEY (uid) REFERENCES users_new (uid) ON DELETE CASCADE
+				) STRICT`)
+			if err != nil {
+				return fmt.Errorf("failed to create new users_to_local_groups table: %w", err)
+			}
+
+			// Copy data from old users_to_local_groups table
+			_, err = tx.Exec(`
+				INSERT INTO users_to_local_groups_new (uid, group_name)
+				SELECT uid, group_name FROM users_to_local_groups`)
+			if err != nil {
+				return fmt.Errorf("failed to copy users_to_local_groups data: %w", err)
+			}
+
+			// Create new schema_version table with STRICT mode
+			_, err = tx.Exec(`
+				CREATE TABLE schema_version_new (
+					version INTEGER PRIMARY KEY
+				) STRICT`)
+			if err != nil {
+				return fmt.Errorf("failed to create new schema_version table: %w", err)
+			}
+
+			// Copy data from old schema_version table
+			_, err = tx.Exec(`
+				INSERT INTO schema_version_new (version)
+				SELECT version FROM schema_version`)
+			if err != nil {
+				return fmt.Errorf("failed to copy schema_version data: %w", err)
+			}
+
+			// Drop old indexes
+			_, err = tx.Exec(`
+				DROP INDEX IF EXISTS idx_user_name;
+				DROP INDEX IF EXISTS idx_group_name;
+				DROP INDEX IF EXISTS idx_group_ugid`)
+			if err != nil {
+				return fmt.Errorf("failed to drop old indexes: %w", err)
+			}
+
+			// Drop old tables (order matters due to foreign keys)
+			_, err = tx.Exec(`
+				DROP TABLE users_to_groups;
+				DROP TABLE users_to_local_groups;
+				DROP TABLE groups;
+				DROP TABLE users;
+				DROP TABLE schema_version`)
+			if err != nil {
+				return fmt.Errorf("failed to drop old tables: %w", err)
+			}
+
+			// Rename new tables
+			_, err = tx.Exec(`
+				ALTER TABLE users_new RENAME TO users;
+				ALTER TABLE groups_new RENAME TO groups;
+				ALTER TABLE users_to_groups_new RENAME TO users_to_groups;
+				ALTER TABLE users_to_local_groups_new RENAME TO users_to_local_groups;
+				ALTER TABLE schema_version_new RENAME TO schema_version`)
+			if err != nil {
+				return fmt.Errorf("failed to rename tables: %w", err)
+			}
+
+			// Recreate indexes
+			_, err = tx.Exec(`
+				CREATE UNIQUE INDEX "idx_user_name" ON users ("name");
+				CREATE UNIQUE INDEX "idx_group_name" ON groups ("name");
+				CREATE UNIQUE INDEX "idx_group_ugid" ON groups ("ugid")`)
+			if err != nil {
+				return fmt.Errorf("failed to create indexes: %w", err)
+			}
+
+			return nil
+		},
+	},
 }
 
 func (m *Manager) maybeApplyMigrations() error {
