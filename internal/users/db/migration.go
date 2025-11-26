@@ -301,6 +301,7 @@ var schemaMigrations = []schemaMigration{
 			}
 
 			// Copy data from old groups table, converting ugid to text
+			// Note: The old schema used uppercase 'GROUPS' for the table name
 			_, err = tx.Exec(`
 				INSERT INTO groups_new (name, gid, ugid)
 				SELECT name, gid, CAST(ugid AS TEXT) FROM GROUPS`)
@@ -376,6 +377,7 @@ var schemaMigrations = []schemaMigration{
 			}
 
 			// Drop old tables (order matters due to foreign keys)
+			// Note: The old schema used uppercase 'GROUPS' for the table name
 			_, err = tx.Exec(`
 				DROP TABLE users_to_groups;
 				DROP TABLE users_to_local_groups;
