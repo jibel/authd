@@ -303,7 +303,7 @@ var schemaMigrations = []schemaMigration{
 			// Copy data from old groups table, converting ugid to text
 			_, err = tx.Exec(`
 				INSERT INTO groups_new (name, gid, ugid)
-				SELECT name, gid, CAST(ugid AS TEXT) FROM groups`)
+				SELECT name, gid, CAST(ugid AS TEXT) FROM GROUPS`)
 			if err != nil {
 				return fmt.Errorf("failed to copy groups data: %w", err)
 			}
@@ -379,7 +379,7 @@ var schemaMigrations = []schemaMigration{
 			_, err = tx.Exec(`
 				DROP TABLE users_to_groups;
 				DROP TABLE users_to_local_groups;
-				DROP TABLE groups;
+				DROP TABLE GROUPS;
 				DROP TABLE users;
 				DROP TABLE schema_version`)
 			if err != nil {
