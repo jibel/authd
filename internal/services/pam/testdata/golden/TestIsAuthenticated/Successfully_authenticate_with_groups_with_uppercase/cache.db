@@ -27,4 +27,4 @@ users_to_groups:
       gid: 33333
     - uid: 1111
       gid: 44444
-schema_version: 2
+schema_version: 3
